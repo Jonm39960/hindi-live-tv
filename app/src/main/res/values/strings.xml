@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hindi Live TV</string>
+    <string name="empty_playlist_hint">Hindi channels load nahi hue.\nNeeche "Load Hindi TV" dabayein (iptv-org Hindi playlist),\nya browser se upar dikh rahe Setup Server URL par apni M3U playlist add karein.</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0B1120</color>
+    <color name="surface_panel">#131C31</color>
+    <color name="surface_card">#1E293B</color>
+    <color name="surface_focus">#0284C7</color>
+    <color name="surface_selected">#1D4ED8</color>
+    <color name="accent">#38BDF8</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="fav_gold">#FBBF24</color>
+</resources>
