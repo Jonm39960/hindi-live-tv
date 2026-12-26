@@ -2,6 +2,10 @@
 
 A clean, smooth, all-in-one **Android TV Live TV Player** focused on **Hindi free-to-air channels** from [`iptv-org/iptv`](https://github.com/iptv-org/iptv), with **XMLTV EPG (`Now / Next`) support** and an **inbuilt local HTTP setup server** (no Termux needed).
 
+## Download APK
+- **Latest Release (never expires):** [Download Hindi-Live-TV-v1.0.0.apk](https://github.com/Jonm39960/hindi-live-tv/releases/latest)
+- Or browse all builds: https://github.com/Jonm39960/hindi-live-tv/releases
+
 > **Important:** Uses only public/legal M3U/M3U8 playlists (`iptv-org/iptv` Hindi list by default). No DRM bypass, no unofficial provider login wrappers, no `PPClient` proxy SDK, and no unnecessary permissions.
 
 ## Features
