@@ -17,6 +17,8 @@ class EpgRepository(private val context: Context) {
     companion object {
         private const val KEY_EPG_URL = "epg_url"
         private const val KEY_EPG_UPDATED = "epg_updated"
+        private const val KEY_EPG_PARSER_VER = "epg_parser_ver"
+        private const val CURRENT_PARSER_VER = 2
         private const val MAX_EPG_BYTES = 30 * 1024 * 1024 // 30 MB compressed/raw
         const val AUTO_REFRESH_AGE_MS = 6L * 60 * 60 * 1000 // 6 hours
     }
@@ -24,11 +26,21 @@ class EpgRepository(private val context: Context) {
     @Volatile
     private var epgData: EpgData = EpgData()
 
+    @Volatile
+    private var lastError: String = ""
+
     fun getEpgUrl(): String = prefs.getString(KEY_EPG_URL, "").orEmpty()
 
     fun getLastUpdatedMillis(): Long = prefs.getLong(KEY_EPG_UPDATED, 0L)
 
     fun getEpgChannelCount(): Int = epgData.channelCount
+
+    fun getLastError(): String = lastError
+
+    fun needsParserUpgrade(): Boolean {
+        val ver = prefs.getInt(KEY_EPG_PARSER_VER, 1)
+        return ver < CURRENT_PARSER_VER
+    }
 
     fun isCacheStale(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val updated = getLastUpdatedMillis()
@@ -176,22 +188,32 @@ class EpgRepository(private val context: Context) {
                 }
 
                 epgData = parsed
+                lastError = ""
                 prefs.edit()
                     .putString(KEY_EPG_URL, clean)
                     .putLong(KEY_EPG_UPDATED, System.currentTimeMillis())
+                    .putInt(KEY_EPG_PARSER_VER, CURRENT_PARSER_VER)
                     .apply()
 
                 parsed.channelCount
             } finally {
                 conn.disconnect()
             }
+        }.onFailure { err ->
+            lastError = err.message ?: err.javaClass.simpleName
         }
     }
 
     suspend fun loadDefaultWithFallback(): Result<Int> {
         val primary = loadFromUrl(PresetPlaylists.HINDI_EPG.url)
         if (primary.isSuccess) return primary
-        return loadFromUrl(PresetPlaylists.HINDI_EPG_FALLBACK.url)
+        val primaryErr = primary.exceptionOrNull()?.message ?: "primary failed"
+        val fallback = loadFromUrl(PresetPlaylists.HINDI_EPG_FALLBACK.url)
+        if (fallback.isFailure) {
+            val fbErr = fallback.exceptionOrNull()?.message ?: "fallback failed"
+            lastError = "IN1: $primaryErr | FB: $fbErr"
+        }
+        return fallback
     }
 
     suspend fun refreshSaved(): Result<Int> {

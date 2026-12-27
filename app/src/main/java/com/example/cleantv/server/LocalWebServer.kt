@@ -129,6 +129,7 @@ class LocalWebServer(
                         put("epgChannelCount", epgRepository.getEpgChannelCount())
                         put("epgMatchedCount", epgRepository.countMatchedChannels(channels))
                         put("epgUrl", epgRepository.getEpgUrl())
+                        put("epgError", epgRepository.getLastError())
                         put("lastUpdated", repository.getLastUpdatedMillis())
                         put("sourceConfigured", repository.getSourceUrl().isNotBlank())
                         put("epgConfigured", epgRepository.getEpgUrl().isNotBlank())

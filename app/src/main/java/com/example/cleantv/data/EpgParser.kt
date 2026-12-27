@@ -3,8 +3,10 @@ package com.example.cleantv.data
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.InputStream
-import java.text.SimpleDateFormat
+import java.io.InputStreamReader
+import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.GZIPInputStream
@@ -18,25 +20,18 @@ data class EpgData(
 }
 
 /**
- * Low-memory streaming XMLTV parser (.xml and .xml.gz).
- * - Discards already-ended programmes and programmes >24h ahead while parsing.
- * - Captures <channel><display-name> aliases and normalized base IDs so playlists with
- *   different tvg-id conventions (iptv-org vs epgshare01 vs mitthu786) still match.
+ * Low-memory, high-speed streaming XMLTV parser (.xml and .xml.gz).
+ * - Strips optional UTF-8 BOM (EF BB BF) so Android's XmlPullParser never fails on epgshare01 feeds.
+ * - Uses fast integer XMLTV timestamp parsing (no SimpleDateFormat overhead on 100k+ programmes).
+ * - Captures <channel><display-name> aliases and normalized base IDs for cross-feed matching.
  */
 object EpgParser {
 
     private val parenTagRegex = Regex("""\s*\([^)]*\)""")
     private val nonAlphaNumRegex = Regex("""[^a-z0-9]""")
-    private val tzColonRegex = Regex("""([+-]\d{2}):(\d{2})$""")
-    private val tzCompactRegex = Regex("""^(\d{14})([+-]\d{4})$""")
 
-    private val tzFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US)
-    }
-    private val utcFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+    private val utcCalendar = ThreadLocal.withInitial {
+        Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
     }
 
     fun normalizeName(raw: String?): String {
@@ -87,7 +82,9 @@ object EpgParser {
 
     fun parse(rawStream: InputStream, nowMillis: Long = System.currentTimeMillis()): EpgData {
         val buffered = BufferedInputStream(rawStream, 16 * 1024)
-        val input = maybeGunzip(buffered)
+        val decompressed = maybeGunzip(buffered)
+        val noBomStream = stripUtf8Bom(decompressed)
+        val reader = BufferedReader(InputStreamReader(noBomStream, Charsets.UTF_8), 16 * 1024)
         val maxWindowEnd = nowMillis + 24L * 60 * 60 * 1000 // keep next 24h only
 
         val result = HashMap<String, MutableList<EpgProgram>>()
@@ -96,7 +93,7 @@ object EpgParser {
 
         val parser = Xml.newPullParser().apply {
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            setInput(input, "UTF-8")
+            setInput(reader)
         }
 
         var inChannel = false
@@ -144,7 +141,7 @@ object EpgParser {
                             val ch = parser.getAttributeValue(null, "channel")?.trim()?.lowercase(Locale.US).orEmpty()
                             val start = parseXmlTvTime(parser.getAttributeValue(null, "start"))
                             val stop = parseXmlTvTime(parser.getAttributeValue(null, "stop"))
-                            if (ch.isNotEmpty() && start > 0 && stop > nowMillis && start < maxWindowEnd) {
+                            if (ch.isNotEmpty() && start > 0L && stop > nowMillis && start < maxWindowEnd) {
                                 inProgramme = true
                                 currentChannelId = ch
                                 currentStart = start
@@ -271,20 +268,61 @@ object EpgParser {
         }
     }
 
-    private fun parseXmlTvTime(raw: String?): Long {
-        if (raw.isNullOrBlank()) return 0L
-        var trimmed = raw.trim()
-        trimmed = tzColonRegex.replace(trimmed, "$1$2")
-        trimmed = tzCompactRegex.replace(trimmed, "$1 $2")
-        return try {
-            if (trimmed.length >= 19 && (trimmed.contains('+') || trimmed.contains('-'))) {
-                tzFormat.get()?.parse(trimmed)?.time ?: 0L
-            } else {
-                val digits = trimmed.take(14)
-                if (digits.length == 14) utcFormat.get()?.parse(digits)?.time ?: 0L else 0L
-            }
-        } catch (_: Exception) {
-            0L
+    private fun stripUtf8Bom(input: InputStream): InputStream {
+        val buffered = BufferedInputStream(input, 16 * 1024)
+        buffered.mark(3)
+        val b1 = buffered.read()
+        val b2 = buffered.read()
+        val b3 = buffered.read()
+        if (!(b1 == 0xEF && b2 == 0xBB && b3 == 0xBF)) {
+            buffered.reset()
         }
+        return buffered
+    }
+
+    internal fun parseXmlTvTime(raw: String?): Long {
+        if (raw.isNullOrBlank()) return 0L
+        val s = raw.trim()
+        if (s.length < 14) return 0L
+        val year = parseInt4(s, 0) ?: return 0L
+        val month = parseInt2(s, 4) ?: return 0L
+        val day = parseInt2(s, 6) ?: return 0L
+        val hour = parseInt2(s, 8) ?: return 0L
+        val min = parseInt2(s, 10) ?: return 0L
+        val sec = parseInt2(s, 12) ?: return 0L
+
+        val cal = utcCalendar.get() ?: return 0L
+        cal.clear()
+        cal.set(year, month - 1, day, hour, min, sec)
+        var millis = cal.timeInMillis
+
+        var idx = 14
+        while (idx < s.length && s[idx] == ' ') idx++
+        if (idx < s.length && (s[idx] == '+' || s[idx] == '-')) {
+            val sign = if (s[idx] == '+') 1 else -1
+            idx++
+            val tzHour = parseInt2(s, idx) ?: 0
+            idx += 2
+            if (idx < s.length && s[idx] == ':') idx++
+            val tzMin = parseInt2(s, idx) ?: 0
+            val offsetMillis = sign * (tzHour * 60L + tzMin) * 60_000L
+            millis -= offsetMillis
+        }
+        return millis
+    }
+
+    private fun parseInt2(s: String, offset: Int): Int? {
+        if (offset + 2 > s.length) return null
+        val d1 = s[offset] - '0'
+        val d2 = s[offset + 1] - '0'
+        if (d1 !in 0..9 || d2 !in 0..9) return null
+        return d1 * 10 + d2
+    }
+
+    private fun parseInt4(s: String, offset: Int): Int? {
+        if (offset + 4 > s.length) return null
+        val h1 = parseInt2(s, offset) ?: return null
+        val h2 = parseInt2(s, offset + 2) ?: return null
+        return h1 * 100 + h2
     }
 }

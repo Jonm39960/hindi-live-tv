@@ -101,9 +101,12 @@ class MainActivity : AppCompatActivity() {
             if (epgRepository.getEpgChannelCount() > 0) {
                 updateFilteredList()
             }
-            if (epgRepository.getEpgUrl().isBlank()) {
+            val savedUrl = epgRepository.getEpgUrl()
+            val upgradeFromFallback = epgRepository.needsParserUpgrade() &&
+                (savedUrl.isBlank() || savedUrl == PresetPlaylists.HINDI_EPG_FALLBACK.url)
+            if (savedUrl.isBlank() || upgradeFromFallback) {
                 loadDefaultEpg(isAutoLoad = true)
-            } else if (epgRepository.getEpgChannelCount() == 0 || epgRepository.isCacheStale()) {
+            } else if (epgRepository.getEpgChannelCount() == 0 || epgRepository.isCacheStale() || epgRepository.needsParserUpgrade()) {
                 refreshEpgInBackground(isAutoLoad = true)
             }
         }
@@ -281,6 +284,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Tap channelCount to inspect EPG status / error details if any
+        binding.channelCount.setOnClickListener {
+            val err = epgRepository.getLastError()
+            val msg = if (err.isNotBlank()) {
+                "EPG Error: $err"
+            } else {
+                "EPG feed: ${epgRepository.getEpgChannelCount()} channels (${epgRepository.getEpgUrl().ifBlank { "not set" }})"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
+
         if (!isTvDevice && !isTwoPane) {
             binding.hintLabel.text = "Tap to play · Tap ★ to favorite"
         }
@@ -313,13 +327,12 @@ class MainActivity : AppCompatActivity() {
                 },
                 onFailure = { err ->
                     updateFilteredList()
-                    if (!isAutoLoad) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "EPG load failed: ${err.message ?: "Check internet connection"}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    val msg = epgRepository.getLastError().ifBlank { err.message ?: "Check internet" }
+                    Toast.makeText(
+                        this@MainActivity,
+                        "EPG error: $msg",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             )
         }
@@ -439,10 +452,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             val (rows, epgMatched) = result
+            val epgErr = epgRepository.getLastError()
             channelAdapter.submitList(rows)
             binding.channelCount.text = when {
                 loadingSnapshot -> "${rows.size} channels · EPG loading..."
                 epgMatched > 0 -> "${rows.size} channels · EPG: $epgMatched"
+                epgErr.isNotBlank() -> "${rows.size} ch · EPG err"
                 else -> "${rows.size} channels"
             }
             binding.emptyState.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
