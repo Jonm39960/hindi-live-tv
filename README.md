@@ -3,17 +3,18 @@
 A clean, smooth, all-in-one **Android TV Live TV Player** focused on **Hindi free-to-air channels** from [`iptv-org/iptv`](https://github.com/iptv-org/iptv), with **XMLTV EPG (`Now / Next`) support** and an **inbuilt local HTTP setup server** (no Termux needed).
 
 ## Download APK
-- **Latest Release (never expires):** [Download Hindi-Live-TV-v1.0.0.apk](https://github.com/Jonm39960/hindi-live-tv/releases/latest)
+- **Latest Release (never expires):** [Download Hindi Live TV APK](https://github.com/Jonm39960/hindi-live-tv/releases/latest)
 - Or browse all builds: https://github.com/Jonm39960/hindi-live-tv/releases
 
 > **Important:** Uses only public/legal M3U/M3U8 playlists (`iptv-org/iptv` Hindi list by default). No DRM bypass, no unofficial provider login wrappers, no `PPClient` proxy SDK, and no unnecessary permissions.
 
 ## Features
-- **Hindi Auto-Load on First Launch**: Automatically fetches `https://iptv-org.github.io/iptv/languages/hin.m3u` (plus a one-click **"Load Hindi TV"** button on TV and in the browser dashboard).
-- **XMLTV EPG Support (`.xml` & `.xml.gz`)**:
+- **Hindi Auto-Load on First Launch**: Automatically fetches `https://iptv-org.github.io/iptv/languages/hin.m3u` AND India XMLTV EPG (`EPGShare01 IN1` with automatic fallback to `GaneshT2305/india-epg`) so **Now / Next** shows appear out of the box.
+- **Smart XMLTV EPG Support (`.xml` & `.xml.gz`)**:
   - Low-memory streaming `XmlPullParser` (keeps only the next 24 hours of programmes and drops expired ones while parsing).
-  - Shows **Now (start-end)** right in the channel list and **Now / Next** inside the fullscreen player banner.
-  - Matches programmes via `tvg-id` (case-insensitive). Add your XMLTV EPG URL from the inbuilt browser dashboard (`http://<TV-IP>:8080`).
+  - Smart multi-key channel matching: exact `tvg-id` → `<display-name>` → normalized base ID → HD/SD fallback (works across `iptv-org`, `epgshare01`, and `mitthu786` EPG feeds).
+  - Auto-refreshes EPG every 6 hours and includes one-click EPG presets in the browser dashboard (`http://<TV-IP>:8080`).
+  - Shows **Now (start-end)** / **Next (start)** right in the channel list and **Now / Next** inside the fullscreen player banner.
 - **Smooth Performance**:
   - `ListAdapter` + `DiffUtil` for flicker-free, low-lag D-pad scrolling.
   - `setHasFixedSize(true)` and disabled item animations for crisp TV box performance.

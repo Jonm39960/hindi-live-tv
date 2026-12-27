@@ -122,10 +122,13 @@ class LocalWebServer(
                 }
 
                 method == "GET" && path == "/api/status" -> {
+                    val channels = repository.getChannels()
                     val json = JSONObject().apply {
                         put("ok", true)
-                        put("channelCount", repository.getChannels().size)
+                        put("channelCount", channels.size)
                         put("epgChannelCount", epgRepository.getEpgChannelCount())
+                        put("epgMatchedCount", epgRepository.countMatchedChannels(channels))
+                        put("epgUrl", epgRepository.getEpgUrl())
                         put("lastUpdated", repository.getLastUpdatedMillis())
                         put("sourceConfigured", repository.getSourceUrl().isNotBlank())
                         put("epgConfigured", epgRepository.getEpgUrl().isNotBlank())
@@ -243,14 +246,50 @@ class LocalWebServer(
                     val result = kotlinx.coroutines.runBlocking { epgRepository.loadFromUrl(url) }
                     result.fold(
                         onSuccess = { count ->
+                            val matched = epgRepository.countMatchedChannels(repository.getChannels())
                             scope.launch(Dispatchers.Main) { onPlaylistChanged() }
-                            val resp = JSONObject().put("ok", true).put("epgChannelCount", count)
+                            val resp = JSONObject()
+                                .put("ok", true)
+                                .put("epgChannelCount", count)
+                                .put("epgMatchedCount", matched)
                             writeJson(output, 200, resp.toString())
                         },
                         onFailure = { err ->
                             val resp = JSONObject()
                                 .put("ok", false)
                                 .put("error", err.message ?: "Failed to load EPG XMLTV URL")
+                            writeJson(output, 400, resp.toString())
+                        }
+                    )
+                }
+
+                method == "POST" && path == "/api/load-epg-preset" -> {
+                    if (!isPinValid(providedPin)) {
+                        writeJson(output, 403, """{"ok":false,"error":"Invalid PIN"}""")
+                        return
+                    }
+                    val presetKey = runCatching { JSONObject(bodyText).optString("preset", "in1") }.getOrDefault("in1")
+                    val presetUrl = when (presetKey) {
+                        "ganesh" -> PresetPlaylists.HINDI_EPG_FALLBACK.url
+                        "mitthu" -> PresetPlaylists.HINDI_EPG_ALT.url
+                        else -> PresetPlaylists.HINDI_EPG.url
+                    }
+                    val result = kotlinx.coroutines.runBlocking { epgRepository.loadFromUrl(presetUrl) }
+                    result.fold(
+                        onSuccess = { count ->
+                            val matched = epgRepository.countMatchedChannels(repository.getChannels())
+                            scope.launch(Dispatchers.Main) { onPlaylistChanged() }
+                            val resp = JSONObject()
+                                .put("ok", true)
+                                .put("epgChannelCount", count)
+                                .put("epgMatchedCount", matched)
+                                .put("epgUrl", presetUrl)
+                            writeJson(output, 200, resp.toString())
+                        },
+                        onFailure = { err ->
+                            val resp = JSONObject()
+                                .put("ok", false)
+                                .put("error", err.message ?: "Failed to load India EPG preset")
                             writeJson(output, 400, resp.toString())
                         }
                     )
@@ -427,9 +466,12 @@ class LocalWebServer(
 
             <div class="card">
               <label for="epgUrl">EPG Guide URL (XMLTV .xml / .xml.gz)</label>
-              <input id="epgUrl" type="url" placeholder="https://example.com/hindi-epg.xml.gz" />
+              <input id="epgUrl" type="url" placeholder="https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz" />
               <div class="row">
                 <button onclick="saveEpgUrl()">Save & Load EPG</button>
+                <button class="secondary" onclick="loadEpgPreset('in1')">IN1 EPG (Best)</button>
+                <button class="secondary" onclick="loadEpgPreset('ganesh')">Ganesh EPG</button>
+                <button class="secondary" onclick="loadEpgPreset('mitthu')">Mitthu AIO</button>
               </div>
             </div>
 
@@ -462,8 +504,12 @@ class LocalWebServer(
                 const r = await fetch('/api/status');
                 const d = await r.json();
                 document.getElementById('statusText').textContent =
-                  'Channels on TV: ' + d.channelCount + '  |  EPG channels: ' + (d.epgChannelCount || 0) +
+                  'Channels on TV: ' + d.channelCount +
+                  '  |  EPG matched: ' + (d.epgMatchedCount || 0) + ' / ' + (d.epgChannelCount || 0) + ' total' +
                   (d.sourceConfigured ? ' (playlist saved)' : ' (empty)');
+                if (d.epgUrl && !document.getElementById('epgUrl').value) {
+                  document.getElementById('epgUrl').value = d.epgUrl;
+                }
               } catch (e) {
                 document.getElementById('statusText').textContent = 'Could not fetch TV status';
               }
@@ -481,7 +527,7 @@ class LocalWebServer(
                 const d = await r.json();
                 if (d.ok) {
                   const info = d.epgChannelCount !== undefined
-                    ? ('EPG loaded for ' + d.epgChannelCount + ' channels')
+                    ? ('EPG loaded: ' + (d.epgMatchedCount || 0) + ' TV channels matched (' + d.epgChannelCount + ' total in feed)')
                     : ('Channels on TV: ' + d.channelCount);
                   setMsg('Success! ' + info, true);
                   loadStatus();
@@ -499,6 +545,10 @@ class LocalWebServer(
 
             function saveEpgUrl() {
               postJson('/api/epg-url', { url: document.getElementById('epgUrl').value.trim() });
+            }
+
+            function loadEpgPreset(preset) {
+              postJson('/api/load-epg-preset', { preset });
             }
 
             function saveUrl() {

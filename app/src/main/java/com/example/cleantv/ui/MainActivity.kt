@@ -37,6 +37,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedCategory: String = CATEGORY_ALL
     private var searchQuery: String = ""
     private var searchDebounceJob: Job? = null
+    private var isEpgLoading: Boolean = false
+    private var hasInitializedOnce: Boolean = false
 
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -67,10 +69,23 @@ class MainActivity : AppCompatActivity() {
             if (epgRepository.getEpgChannelCount() > 0) {
                 updateFilteredList()
             }
+            if (epgRepository.getEpgUrl().isBlank()) {
+                loadDefaultEpg(isAutoLoad = true)
+            } else if (epgRepository.getEpgChannelCount() == 0 || epgRepository.isCacheStale()) {
+                refreshEpgInBackground(isAutoLoad = true)
+            }
         }
 
         if (allChannels.isEmpty() && repository.getSourceUrl().isBlank()) {
             loadHindiPlaylist(isAutoLoad = true)
+        }
+        hasInitializedOnce = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (hasInitializedOnce && allChannels.isNotEmpty() && epgRepository.getEpgChannelCount() > 0) {
+            updateFilteredList()
         }
     }
 
@@ -160,25 +175,91 @@ class MainActivity : AppCompatActivity() {
         binding.refreshButton.setOnClickListener {
             lifecycleScope.launch {
                 val res = repository.refreshFromSavedUrl()
-                val epgRes = if (epgRepository.getEpgUrl().isNotBlank()) epgRepository.refreshSaved() else null
+                isEpgLoading = true
+                updateFilteredList()
+                val epgRes = epgRepository.refreshSaved()
+                isEpgLoading = false
+                reloadChannels()
                 res.fold(
                     onSuccess = {
-                        reloadChannels()
-                        val epgSuffix = epgRes?.getOrNull()?.let { c -> " · EPG: $c" }.orEmpty()
+                        val matched = epgRepository.countMatchedChannels(it)
+                        val epgSuffix = if (epgRes.isSuccess) " · EPG: $matched live" else " · EPG failed"
                         Toast.makeText(
                             this@MainActivity,
-                            "Refreshed ${it.size} Hindi channels$epgSuffix",
+                            "Refreshed ${it.size} channels$epgSuffix",
                             Toast.LENGTH_SHORT
                         ).show()
                     },
                     onFailure = {
+                        if (epgRes.isSuccess) {
+                            val matched = epgRepository.countMatchedChannels(allChannels)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "EPG refreshed ($matched channels matched)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                it.message ?: "Load Hindi TV button dabayein ya browser se playlist add karein",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun loadDefaultEpg(isAutoLoad: Boolean) {
+        if (isEpgLoading) return
+        isEpgLoading = true
+        updateFilteredList()
+        lifecycleScope.launch {
+            val res = epgRepository.loadDefaultWithFallback()
+            isEpgLoading = false
+            res.fold(
+                onSuccess = {
+                    updateFilteredList()
+                    val matched = epgRepository.countMatchedChannels(allChannels)
+                    if (matched > 0 || !isAutoLoad) {
                         Toast.makeText(
                             this@MainActivity,
-                            it.message ?: "Load Hindi TV button dabayein ya browser se playlist add karein",
+                            "EPG loaded ($matched channels matched)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                )
+                },
+                onFailure = { err ->
+                    updateFilteredList()
+                    if (!isAutoLoad) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "EPG load failed: ${err.message ?: "Check internet connection"}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            )
+        }
+    }
+
+    private fun refreshEpgInBackground(isAutoLoad: Boolean) {
+        if (isEpgLoading) return
+        isEpgLoading = true
+        updateFilteredList()
+        lifecycleScope.launch {
+            val res = epgRepository.refreshSaved()
+            isEpgLoading = false
+            updateFilteredList()
+            res.onFailure { err ->
+                if (!isAutoLoad) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "EPG refresh failed: ${err.message ?: "Check internet"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -240,12 +321,22 @@ class MainActivity : AppCompatActivity() {
             categoryMatch && queryMatch
         }
 
+        var epgMatched = 0
         val rows = filtered.mapIndexed { idx, ch ->
-            val nn = epgRepository.getNowNext(ch.tvgId, nowMillis)
-            val nowLabel = nn.now?.let { p ->
-                val start = timeFormat.format(Date(p.startMillis))
-                val end = timeFormat.format(Date(p.endMillis))
-                "Now ($start-$end): ${p.title}"
+            val nn = epgRepository.getNowNext(ch.tvgId, ch.name, nowMillis)
+            val nowLabel = when {
+                nn.now != null -> {
+                    epgMatched++
+                    val start = timeFormat.format(Date(nn.now.startMillis))
+                    val end = timeFormat.format(Date(nn.now.endMillis))
+                    "Now ($start-$end): ${nn.now.title}"
+                }
+                nn.next != null -> {
+                    epgMatched++
+                    val start = timeFormat.format(Date(nn.next.startMillis))
+                    "Next ($start): ${nn.next.title}"
+                }
+                else -> null
             }
             ChannelRow(
                 channel = ch,
@@ -256,11 +347,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         channelAdapter.submitList(rows)
-        val epgCount = epgRepository.getEpgChannelCount()
-        binding.channelCount.text = if (epgCount > 0) {
-            "${rows.size} channels · EPG: $epgCount"
-        } else {
-            "${rows.size} channels"
+        binding.channelCount.text = when {
+            isEpgLoading -> "${rows.size} channels · EPG loading..."
+            epgMatched > 0 -> "${rows.size} channels · EPG: $epgMatched"
+            else -> "${rows.size} channels"
         }
         binding.emptyState.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         binding.channelList.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
@@ -272,7 +362,7 @@ class MainActivity : AppCompatActivity() {
         val nowList = ArrayList<String>(rows.size)
         val nextList = ArrayList<String>(rows.size)
         rows.forEach { row ->
-            val nn = epgRepository.getNowNext(row.channel.tvgId, nowMillis)
+            val nn = epgRepository.getNowNext(row.channel.tvgId, row.channel.name, nowMillis)
             nowList.add(nn.now?.let { "Now: ${it.title} (${timeFormat.format(Date(it.startMillis))}-${timeFormat.format(Date(it.endMillis))})" }.orEmpty())
             nextList.add(nn.next?.let { "Next: ${it.title} (${timeFormat.format(Date(it.startMillis))})" }.orEmpty())
         }

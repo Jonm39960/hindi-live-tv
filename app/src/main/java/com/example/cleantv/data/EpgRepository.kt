@@ -17,35 +17,119 @@ class EpgRepository(private val context: Context) {
     companion object {
         private const val KEY_EPG_URL = "epg_url"
         private const val KEY_EPG_UPDATED = "epg_updated"
-        private const val MAX_EPG_BYTES = 30 * 1024 * 1024 // 30 MB
+        private const val MAX_EPG_BYTES = 30 * 1024 * 1024 // 30 MB compressed/raw
+        const val AUTO_REFRESH_AGE_MS = 6L * 60 * 60 * 1000 // 6 hours
     }
 
     @Volatile
-    private var programsByChannel: Map<String, List<EpgProgram>> = emptyMap()
+    private var epgData: EpgData = EpgData()
 
     fun getEpgUrl(): String = prefs.getString(KEY_EPG_URL, "").orEmpty()
 
     fun getLastUpdatedMillis(): Long = prefs.getLong(KEY_EPG_UPDATED, 0L)
 
-    fun getEpgChannelCount(): Int = programsByChannel.size
+    fun getEpgChannelCount(): Int = epgData.channelCount
 
-    fun getNowNext(tvgId: String?, nowMillis: Long = System.currentTimeMillis()): NowNext {
-        if (tvgId.isNullOrBlank()) return NowNext(null, null)
-        val list = programsByChannel[tvgId.trim().lowercase(Locale.US)] ?: return NowNext(null, null)
-        val now = list.firstOrNull { nowMillis in it.startMillis until it.endMillis }
-        val next = if (now != null) {
-            list.firstOrNull { it.startMillis >= now.endMillis }
-        } else {
-            list.firstOrNull { it.startMillis > nowMillis }
+    fun isCacheStale(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val updated = getLastUpdatedMillis()
+        return updated <= 0L || (nowMillis - updated) > AUTO_REFRESH_AGE_MS
+    }
+
+    fun getNowNext(
+        tvgId: String?,
+        channelName: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): NowNext {
+        val data = epgData
+        if (data.programsByChannel.isEmpty()) return NowNext(null, null)
+
+        val candidates = ArrayList<String>(6)
+        fun addAll(ids: List<String>?) {
+            if (ids == null) return
+            for (id in ids) {
+                if (!candidates.contains(id)) candidates.add(id)
+            }
         }
-        return NowNext(now, next)
+
+        // 1. Exact tvg-id (case-insensitive)
+        if (!tvgId.isNullOrBlank()) {
+            val exact = tvgId.trim().lowercase(Locale.US)
+            if (data.programsByChannel.containsKey(exact)) {
+                candidates.add(exact)
+            }
+        }
+
+        // 2. Exact normalized channel display-name (e.g. "Aaj Tak (720p)" -> "aajtak")
+        val normName = EpgParser.normalizeName(channelName)
+        if (normName.isNotEmpty()) {
+            addAll(data.aliasToChannelIds[normName])
+            addAll(data.baseIdToChannelIds[normName])
+        }
+
+        // 3. Normalized tvg-id ignoring @SD/@HD and country suffixes (e.g. "AajTak.in@SD" -> "aajtak")
+        if (!tvgId.isNullOrBlank()) {
+            val idNoDots = EpgParser.normalizeIdIgnoringDots(tvgId)
+            val idBase = EpgParser.normalizeBaseId(tvgId)
+            addAll(data.baseIdToChannelIds[idNoDots])
+            addAll(data.aliasToChannelIds[idNoDots])
+            addAll(data.baseIdToChannelIds[idBase])
+            addAll(data.aliasToChannelIds[idBase])
+        }
+
+        // 4. Fallback: strip trailing HD/SD/FHD suffix from channel name and tvg-id
+        val nameNoQuality = EpgParser.stripQualitySuffix(normName)
+        if (nameNoQuality.isNotEmpty() && nameNoQuality != normName) {
+            addAll(data.aliasToChannelIds[nameNoQuality])
+            addAll(data.baseIdToChannelIds[nameNoQuality])
+        }
+        if (!tvgId.isNullOrBlank()) {
+            val idNoQuality = EpgParser.stripQualitySuffix(EpgParser.normalizeIdIgnoringDots(tvgId))
+            if (idNoQuality.isNotEmpty()) {
+                addAll(data.baseIdToChannelIds[idNoQuality])
+                addAll(data.aliasToChannelIds[idNoQuality])
+            }
+        }
+
+        if (candidates.isEmpty()) return NowNext(null, null)
+
+        // Prefer the first candidate that has an active Now programme, else first with Next
+        var bestUpcoming: NowNext? = null
+        for (cid in candidates) {
+            val list = data.programsByChannel[cid] ?: continue
+            val now = list.firstOrNull { nowMillis in it.startMillis until it.endMillis }
+            val next = if (now != null) {
+                list.firstOrNull { it.startMillis >= now.endMillis }
+            } else {
+                list.firstOrNull { it.startMillis > nowMillis }
+            }
+            if (now != null) {
+                return NowNext(now, next)
+            }
+            if (bestUpcoming == null && next != null) {
+                bestUpcoming = NowNext(null, next)
+            }
+        }
+        return bestUpcoming ?: NowNext(null, null)
+    }
+
+    fun countMatchedChannels(
+        channels: List<Channel>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (epgData.programsByChannel.isEmpty() || channels.isEmpty()) return 0
+        var count = 0
+        for (ch in channels) {
+            val nn = getNowNext(ch.tvgId, ch.name, nowMillis)
+            if (nn.now != null || nn.next != null) count++
+        }
+        return count
     }
 
     suspend fun loadCachedIfNeeded() = withContext(Dispatchers.IO) {
-        if (programsByChannel.isNotEmpty() || !cacheFile.exists()) return@withContext
+        if (epgData.channelCount > 0 || !cacheFile.exists()) return@withContext
         runCatching {
             FileInputStream(cacheFile).use { stream ->
-                programsByChannel = EpgParser.parse(stream)
+                epgData = EpgParser.parse(stream)
             }
         }
     }
@@ -58,7 +142,7 @@ class EpgRepository(private val context: Context) {
             val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
-                readTimeout = 20_000
+                readTimeout = 25_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "CleanTVPlayer/1.0")
             }
@@ -83,20 +167,31 @@ class EpgRepository(private val context: Context) {
                 }
 
                 val parsed = FileInputStream(tempFile).use { EpgParser.parse(it) }
-                if (cacheFile.exists()) cacheFile.delete()
-                tempFile.renameTo(cacheFile)
+                require(parsed.channelCount > 0) { "EPG file has no active programmes for the next 24h" }
 
-                programsByChannel = parsed
+                if (cacheFile.exists()) cacheFile.delete()
+                if (!tempFile.renameTo(cacheFile)) {
+                    tempFile.copyTo(cacheFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                epgData = parsed
                 prefs.edit()
                     .putString(KEY_EPG_URL, clean)
                     .putLong(KEY_EPG_UPDATED, System.currentTimeMillis())
                     .apply()
 
-                parsed.size
+                parsed.channelCount
             } finally {
                 conn.disconnect()
             }
         }
+    }
+
+    suspend fun loadDefaultWithFallback(): Result<Int> {
+        val primary = loadFromUrl(PresetPlaylists.HINDI_EPG.url)
+        if (primary.isSuccess) return primary
+        return loadFromUrl(PresetPlaylists.HINDI_EPG_FALLBACK.url)
     }
 
     suspend fun refreshSaved(): Result<Int> {
@@ -104,13 +199,13 @@ class EpgRepository(private val context: Context) {
         return if (url.isNotBlank()) {
             loadFromUrl(url)
         } else {
-            Result.failure(IllegalStateException("No EPG URL saved"))
+            loadDefaultWithFallback()
         }
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         if (cacheFile.exists()) cacheFile.delete()
-        programsByChannel = emptyMap()
+        epgData = EpgData()
         prefs.edit().remove(KEY_EPG_URL).remove(KEY_EPG_UPDATED).apply()
     }
 }
