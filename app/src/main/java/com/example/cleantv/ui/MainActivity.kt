@@ -1,10 +1,17 @@
 package com.example.cleantv.ui
 
+import android.app.UiModeManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -16,9 +23,11 @@ import com.example.cleantv.data.PlaylistRepository
 import com.example.cleantv.data.PresetPlaylists
 import com.example.cleantv.databinding.ActivityMainBinding
 import com.example.cleantv.server.LocalWebServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,20 +46,28 @@ class MainActivity : AppCompatActivity() {
     private var selectedCategory: String = CATEGORY_ALL
     private var searchQuery: String = ""
     private var searchDebounceJob: Job? = null
+    private var filterJob: Job? = null
     private var isEpgLoading: Boolean = false
     private var hasInitializedOnce: Boolean = false
-
-    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private var isTwoPane: Boolean = false
+    private var isTvDevice: Boolean = false
+    private var currentServerUrl: String = ""
 
     companion object {
         const val CATEGORY_ALL = "All"
         const val CATEGORY_FAVORITES = "Favorites"
+        private const val STATE_CATEGORY = "state_category"
+        private const val STATE_SEARCH = "state_search"
+
         const val EXTRA_CHANNEL_INDEX = "channel_index"
         const val EXTRA_CHANNEL_NAMES = "channel_names"
         const val EXTRA_CHANNEL_URLS = "channel_urls"
         const val EXTRA_CHANNEL_GROUPS = "channel_groups"
+        const val EXTRA_CHANNEL_LOGOS = "channel_logos"
         const val EXTRA_CHANNEL_NOW = "channel_now"
         const val EXTRA_CHANNEL_NEXT = "channel_next"
+        const val EXTRA_CHANNEL_NOW_START = "channel_now_start"
+        const val EXTRA_CHANNEL_NOW_END = "channel_now_end"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,10 +75,25 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        isTwoPane = resources.getBoolean(R.bool.is_two_pane)
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        isTvDevice = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
+        if (savedInstanceState != null) {
+            selectedCategory = savedInstanceState.getString(STATE_CATEGORY, CATEGORY_ALL)
+            searchQuery = savedInstanceState.getString(STATE_SEARCH, "")
+        }
+
         repository = PlaylistRepository(applicationContext)
         epgRepository = EpgRepository(applicationContext)
         setupLists()
         setupControls()
+
+        if (searchQuery.isNotEmpty()) {
+            binding.searchInput.setText(searchQuery)
+            binding.searchInput.setSelection(searchQuery.length)
+        }
+
         reloadChannels()
 
         lifecycleScope.launch {
@@ -80,6 +112,12 @@ class MainActivity : AppCompatActivity() {
             loadHindiPlaylist(isAutoLoad = true)
         }
         hasInitializedOnce = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_CATEGORY, selectedCategory)
+        outState.putString(STATE_SEARCH, searchQuery)
     }
 
     override fun onResume() {
@@ -111,8 +149,14 @@ class MainActivity : AppCompatActivity() {
         if (started) {
             webServer = server
             val ip = LocalWebServer.getLanIpAddress()
-            binding.serverBanner.text = "Setup Server: http://$ip:${server.port}   |   PIN: ${server.pin}"
+            currentServerUrl = "http://$ip:${server.port}"
+            binding.serverBanner.text = if (isTwoPane) {
+                "Setup Server: $currentServerUrl   |   PIN: ${server.pin}"
+            } else {
+                "Setup: $currentServerUrl  ·  PIN: ${server.pin}"
+            }
         } else {
+            currentServerUrl = ""
             binding.serverBanner.text = "Setup Server unavailable (port 8080 busy)"
         }
     }
@@ -123,13 +167,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLists() {
-        categoryAdapter = CategoryAdapter { category ->
+        categoryAdapter = CategoryAdapter(isHorizontal = !isTwoPane) { category ->
             selectedCategory = category
             submitCategories()
             updateFilteredList()
         }
         binding.categoryList.apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
+            layoutManager = LinearLayoutManager(
+                this@MainActivity,
+                if (isTwoPane) LinearLayoutManager.VERTICAL else LinearLayoutManager.HORIZONTAL,
+                false
+            )
             setHasFixedSize(true)
             itemAnimator = null
             adapter = categoryAdapter
@@ -149,24 +197,47 @@ class MainActivity : AppCompatActivity() {
         binding.channelList.apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             setHasFixedSize(true)
+            setItemViewCacheSize(20)
             itemAnimator = null
             adapter = channelAdapter
         }
     }
 
     private fun setupControls() {
+        // Tap server banner on phone/tablet to copy setup URL
+        binding.serverBanner.setOnClickListener {
+            if (currentServerUrl.isNotBlank()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Setup URL", currentServerUrl))
+                Toast.makeText(this, "Copied $currentServerUrl", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                searchQuery = s?.toString()?.trim().orEmpty()
+                val next = s?.toString()?.trim().orEmpty()
+                if (next == searchQuery) return
+                searchQuery = next
                 searchDebounceJob?.cancel()
                 searchDebounceJob = lifecycleScope.launch {
-                    delay(150)
+                    delay(120)
                     updateFilteredList()
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+
+        binding.searchInput.setOnEditorActionListener { v, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideKeyboard(v)
+                searchDebounceJob?.cancel()
+                updateFilteredList()
+                true
+            } else {
+                false
+            }
+        }
 
         binding.loadHindiButton.setOnClickListener {
             loadHindiPlaylist(isAutoLoad = false)
@@ -209,6 +280,16 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+
+        if (!isTvDevice && !isTwoPane) {
+            binding.hintLabel.text = "Tap to play · Tap ★ to favorite"
+        }
+    }
+
+    private fun hideKeyboard(view: View) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        view.clearFocus()
     }
 
     private fun loadDefaultEpg(isAutoLoad: Boolean) {
@@ -307,64 +388,87 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateFilteredList() {
+        val channelsSnapshot = allChannels
+        val categorySnapshot = selectedCategory
+        val querySnapshot = searchQuery
+        val loadingSnapshot = isEpgLoading
         val favorites = repository.getFavorites()
-        val nowMillis = System.currentTimeMillis()
-        val filtered = allChannels.filter { ch ->
-            val categoryMatch = when (selectedCategory) {
-                CATEGORY_ALL -> true
-                CATEGORY_FAVORITES -> favorites.contains(ch.id)
-                else -> ch.group == selectedCategory
-            }
-            val queryMatch = searchQuery.isBlank() ||
-                ch.name.contains(searchQuery, ignoreCase = true) ||
-                ch.group.contains(searchQuery, ignoreCase = true)
-            categoryMatch && queryMatch
-        }
 
-        var epgMatched = 0
-        val rows = filtered.mapIndexed { idx, ch ->
-            val nn = epgRepository.getNowNext(ch.tvgId, ch.name, nowMillis)
-            val nowLabel = when {
-                nn.now != null -> {
-                    epgMatched++
-                    val start = timeFormat.format(Date(nn.now.startMillis))
-                    val end = timeFormat.format(Date(nn.now.endMillis))
-                    "Now ($start-$end): ${nn.now.title}"
+        filterJob?.cancel()
+        filterJob = lifecycleScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                val nowMillis = System.currentTimeMillis()
+                val filtered = channelsSnapshot.filter { ch ->
+                    val categoryMatch = when (categorySnapshot) {
+                        CATEGORY_ALL -> true
+                        CATEGORY_FAVORITES -> favorites.contains(ch.id)
+                        else -> ch.group == categorySnapshot
+                    }
+                    val queryMatch = querySnapshot.isBlank() ||
+                        ch.name.contains(querySnapshot, ignoreCase = true) ||
+                        ch.group.contains(querySnapshot, ignoreCase = true)
+                    categoryMatch && queryMatch
                 }
-                nn.next != null -> {
-                    epgMatched++
-                    val start = timeFormat.format(Date(nn.next.startMillis))
-                    "Next ($start): ${nn.next.title}"
-                }
-                else -> null
-            }
-            ChannelRow(
-                channel = ch,
-                number = idx + 1,
-                isFavorite = favorites.contains(ch.id),
-                nowLabel = nowLabel
-            )
-        }
 
-        channelAdapter.submitList(rows)
-        binding.channelCount.text = when {
-            isEpgLoading -> "${rows.size} channels · EPG loading..."
-            epgMatched > 0 -> "${rows.size} channels · EPG: $epgMatched"
-            else -> "${rows.size} channels"
+                var epgMatched = 0
+                val rows = filtered.mapIndexed { idx, ch ->
+                    val nn = epgRepository.getNowNext(ch.tvgId, ch.name, nowMillis)
+                    val nowLabel = when {
+                        nn.now != null -> {
+                            epgMatched++
+                            val start = timeFmt.format(Date(nn.now.startMillis))
+                            val end = timeFmt.format(Date(nn.now.endMillis))
+                            "Now ($start-$end): ${nn.now.title}"
+                        }
+                        nn.next != null -> {
+                            epgMatched++
+                            val start = timeFmt.format(Date(nn.next.startMillis))
+                            "Next ($start): ${nn.next.title}"
+                        }
+                        else -> null
+                    }
+                    ChannelRow(
+                        channel = ch,
+                        number = idx + 1,
+                        isFavorite = favorites.contains(ch.id),
+                        nowLabel = nowLabel
+                    )
+                }
+                Pair(rows, epgMatched)
+            }
+
+            val (rows, epgMatched) = result
+            channelAdapter.submitList(rows)
+            binding.channelCount.text = when {
+                loadingSnapshot -> "${rows.size} channels · EPG loading..."
+                epgMatched > 0 -> "${rows.size} channels · EPG: $epgMatched"
+                else -> "${rows.size} channels"
+            }
+            binding.emptyState.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            binding.channelList.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
         }
-        binding.emptyState.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-        binding.channelList.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun launchPlayer(rows: List<ChannelRow>, startIndex: Int) {
         if (rows.isEmpty()) return
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         val nowMillis = System.currentTimeMillis()
         val nowList = ArrayList<String>(rows.size)
         val nextList = ArrayList<String>(rows.size)
-        rows.forEach { row ->
+        val startList = LongArray(rows.size)
+        val endList = LongArray(rows.size)
+
+        rows.forEachIndexed { idx, row ->
             val nn = epgRepository.getNowNext(row.channel.tvgId, row.channel.name, nowMillis)
-            nowList.add(nn.now?.let { "Now: ${it.title} (${timeFormat.format(Date(it.startMillis))}-${timeFormat.format(Date(it.endMillis))})" }.orEmpty())
-            nextList.add(nn.next?.let { "Next: ${it.title} (${timeFormat.format(Date(it.startMillis))})" }.orEmpty())
+            if (nn.now != null) {
+                nowList.add("Now: ${nn.now.title} (${timeFmt.format(Date(nn.now.startMillis))}-${timeFmt.format(Date(nn.now.endMillis))})")
+                startList[idx] = nn.now.startMillis
+                endList[idx] = nn.now.endMillis
+            } else {
+                nowList.add("")
+            }
+            nextList.add(nn.next?.let { "Next: ${it.title} (${timeFmt.format(Date(it.startMillis))})" }.orEmpty())
         }
 
         val intent = Intent(this, PlayerActivity::class.java).apply {
@@ -372,8 +476,11 @@ class MainActivity : AppCompatActivity() {
             putStringArrayListExtra(EXTRA_CHANNEL_NAMES, ArrayList(rows.map { it.channel.name }))
             putStringArrayListExtra(EXTRA_CHANNEL_URLS, ArrayList(rows.map { it.channel.streamUrl }))
             putStringArrayListExtra(EXTRA_CHANNEL_GROUPS, ArrayList(rows.map { it.channel.group }))
+            putStringArrayListExtra(EXTRA_CHANNEL_LOGOS, ArrayList(rows.map { it.channel.logoUrl.orEmpty() }))
             putStringArrayListExtra(EXTRA_CHANNEL_NOW, nowList)
             putStringArrayListExtra(EXTRA_CHANNEL_NEXT, nextList)
+            putExtra(EXTRA_CHANNEL_NOW_START, startList)
+            putExtra(EXTRA_CHANNEL_NOW_END, endList)
         }
         startActivity(intent)
     }

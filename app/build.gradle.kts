@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.cleantv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -54,4 +54,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+
+    // Lightweight coroutine-native image loader for channel logos (memory + disk cache)
+    implementation("io.coil-kt:coil:2.6.0")
 }
