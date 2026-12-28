@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build & Release APK
 
 on:
   push:
@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -45,12 +47,41 @@ jobs:
             echo "Generating new debug.keystore (will be cached for future builds)."
           fi
 
+      - name: Compute auto-incrementing version
+        id: ver
+        run: |
+          BASE_VER=$(grep -oP 'versionName\s*=\s*ciName\s*\?:\s*"\K[^"]+' app/build.gradle.kts || echo "1.2.0")
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          FULL_VER="${BASE_VER}-build-${BUILD_NUM}"
+          echo "base_ver=$BASE_VER" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "full_ver=$FULL_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v${FULL_VER}" >> "$GITHUB_OUTPUT"
+          echo "Building $FULL_VER (versionCode=$BUILD_NUM)"
+
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle :app:assembleDebug \
+            -PappVersionCode="${{ steps.ver.outputs.build_num }}" \
+            -PappVersionName="${{ steps.ver.outputs.full_ver }}" \
+            --no-daemon --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Hindi-Live-TV-${{ steps.ver.outputs.tag }}.apk"
+          ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Hindi-Live-TV-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/Hindi-Live-TV-${{ steps.ver.outputs.tag }}.apk
           if-no-files-found: error
+
+      - name: Auto-Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          gh release create "${{ steps.ver.outputs.tag }}" "dist/Hindi-Live-TV-${{ steps.ver.outputs.tag }}.apk" \
+            --title "Hindi Live TV ${{ steps.ver.outputs.tag }}" \
+            --notes "Automatic release from main: ${COMMIT_MSG}" \
+            --latest

@@ -8,11 +8,14 @@ android {
     compileSdk = 34
 
     defaultConfig {
+        val ciCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
+        val ciName = (project.findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() }
+
         applicationId = "com.example.cleantv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = ciCode ?: 5
+        versionName = ciName ?: "1.2.0"
     }
 
     buildTypes {

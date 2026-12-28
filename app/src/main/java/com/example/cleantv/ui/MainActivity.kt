@@ -132,6 +132,8 @@ class MainActivity : AppCompatActivity() {
         if (hasInitializedOnce && allChannels.isNotEmpty() && epgRepository.getEpgChannelCount() > 0) {
             updateFilteredList()
         }
+        // Automatically check every 15 min when returning to the app
+        AppUpdater.checkForUpdates(this, manual = false)
     }
 
     override fun onStart() {
