@@ -24,6 +24,27 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # Reuse the same signing key across CI builds so GitHub OTA updates install in-place
+      - name: Cache debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: hindi-live-tv-debug-keystore-v1
+
+      - name: Restore fixed keystore from secret (if configured)
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Restored persistent keystore from GitHub Secret."
+          elif [ -f ~/.android/debug.keystore ]; then
+            echo "Reusing cached debug.keystore."
+          else
+            echo "Generating new debug.keystore (will be cached for future builds)."
+          fi
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 

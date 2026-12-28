@@ -23,6 +23,7 @@ import com.example.cleantv.data.PlaylistRepository
 import com.example.cleantv.data.PresetPlaylists
 import com.example.cleantv.databinding.ActivityMainBinding
 import com.example.cleantv.server.LocalWebServer
+import com.example.cleantv.update.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -114,6 +115,9 @@ class MainActivity : AppCompatActivity() {
         if (allChannels.isEmpty() && repository.getSourceUrl().isBlank()) {
             loadHindiPlaylist(isAutoLoad = true)
         }
+
+        // Silent background check for newer GitHub Releases APK
+        AppUpdater.checkForUpdates(this, manual = false)
         hasInitializedOnce = true
     }
 
@@ -207,6 +211,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupControls() {
+        // Show current app version and allow manual update check anytime
+        binding.versionBadge.text = "v${AppUpdater.getCurrentVersionName(this)}"
+        binding.versionBadge.setOnClickListener {
+            AppUpdater.checkForUpdates(this, manual = true)
+        }
+
         // Tap server banner on phone/tablet to copy setup URL
         binding.serverBanner.setOnClickListener {
             if (currentServerUrl.isNotBlank()) {

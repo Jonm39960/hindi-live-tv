@@ -23,7 +23,8 @@ A clean, smooth, all-in-one **Android TV Live TV Player** focused on **Hindi fre
   - Background filtering on `Dispatchers.Default` + `ListAdapter`/`DiffUtil` + `setItemViewCacheSize(20)` for lag-free 60fps scrolling on both phones and TV sticks.
   - Tuned Media3 ExoPlayer `DefaultLoadControl` (`1.5s` fast-start), proper AudioFocus handling (pauses on calls/notifications), and automatic stream retry on transient errors.
 - **Inbuilt Local Web Server (`http://<TV-IP>:8080`)**: Protected by a random 4-digit PIN displayed on screen. Tap the URL on mobile to copy it. Lets you load the Hindi preset, paste a custom legal M3U URL, upload an `.m3u/.m3u8` file, or pick an India EPG preset.
-- **Security**: Only `INTERNET`, `ACCESS_NETWORK_STATE`, and `ACCESS_WIFI_STATE`. HTTPS is enforced by default in `res/xml/network_security_config.xml`.
+- **In-App GitHub Auto-Updater**: Automatically checks `releases/latest` on startup, shows a TV/mobile-friendly **Update Available** dialog with release notes & APK size, downloads with a live progress bar, and launches Android's installer (tap the `v1.2.0` badge anytime to check manually).
+- **Security**: Minimal permissions (`INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `REQUEST_INSTALL_PACKAGES` for in-app GitHub updates). HTTPS is enforced by default in `res/xml/network_security_config.xml`.
 
 ## Build APK
 Compile in **Android Studio (Ladybug / Koala+)** with **JDK 17**:
